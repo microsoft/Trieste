@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <deque>
 #include <numeric>
+#include <optional>
 #include <variant>
 
 /* Notes on how to use the Well-formedness checker:
@@ -60,6 +61,13 @@ namespace trieste
       Sampling sampling;
       std::map<const std::vector<Token>*, std::vector<double>>
         weighted_offsets_cache_;
+
+      // Nodes whose locations are assigned after the whole tree is generated.
+      // Each is a position that may reuse a bound name (see gen_bound_vars).
+      Nodes holes;
+
+      // All binder nodes (with flag::lookup) created so far.
+      Nodes binders;
 
       /* The generator chooses which token to emit next. It makes this choice
        * using a weighted probability distribution, where the weights are based
@@ -375,6 +383,14 @@ namespace trieste
           contains_type(key_types, child_type);
       }
 
+      // Checks if the last child of `parent`, of type `child_type`, is the
+      // symbol table key of `parent`. This is used for a child that has just
+      // been appended.
+      bool last_child_is_symtab_key(Node parent, Token child_type)
+      {
+        return is_symtab_key(parent->size() - 1, child_type, parent->type());
+      }
+
       // Returns true if we should generate a bound variable
       bool should_gen_bound(Node parent, Token child_type)
       {
@@ -400,9 +416,8 @@ namespace trieste
         }
         // If the node we are generating is the binding key of the parent node,
         // we should not use a bound name
-        auto child_index = parent->size() - 1;
         return !(
-          is_symtab_key(child_index, child_type, parent->type()) &&
+          last_child_is_symtab_key(parent, child_type) &&
           parent->type() & flag::shadowing);
       }
 
@@ -413,6 +428,81 @@ namespace trieste
       }
 
     public:
+      bool is_binder(Token type) const
+      {
+        return (type & flag::lookup) &&
+          binding_keys.find(type) != binding_keys.end();
+      }
+
+      // Keep track of binders, so that holes can be filled with their keys.
+      void register_if_binder(const Node& node)
+      {
+        if (is_binder(node->type()))
+          binders.push_back(node);
+      }
+
+      // How often (in percent) a fresh name is used where a bound name could
+      // be reused, when at least one bound name exists.
+      static constexpr size_t FRESH_NAME_PERCENTAGE = 10;
+
+      // Decides whether to reuse one of `n` bound names rather than a fresh
+      // name, and if so returns the index of the one to reuse. This always
+      // draws exactly one random number.
+      std::optional<size_t> pick_bound_index(size_t n)
+      {
+        auto r = static_cast<size_t>(next());
+        if (n == 0 || r % 100 < FRESH_NAME_PERCENTAGE)
+          return std::nullopt;
+
+        return (r / 100) % n;
+      }
+
+      // A position that may reuse a bound name.
+      void add_hole(const Node& node)
+      {
+        holes.push_back(node);
+      }
+
+      // Assigns locations to all holes. This happens once the whole tree has
+      // been generated, so that a hole can use anything that is bound around
+      // it, including later siblings where the scope allows it.
+      void fill_holes()
+      {
+        for (auto& node : holes)
+        {
+          // Collect the bound names that lookup resolves from this node. The
+          // hole's location is empty until it is assigned here.
+          std::vector<Location> candidates;
+          for (auto& b : binders)
+          {
+            auto key_index = binding_keys.at(b->type()).second;
+            if (key_index >= b->size())
+              continue;
+
+            auto key = b->at(key_index);
+            if (key->type() != node->type())
+              continue;
+
+            if (!node->lookup_as(key->location()).empty())
+              candidates.push_back(key->location());
+          }
+
+          if (auto choice = pick_bound_index(candidates.size()))
+          {
+            node->set_location(candidates[*choice]);
+            continue;
+          }
+
+          auto scope = node->parent()->scope();
+          auto fresh = fresh_location(node);
+          while (is_in_scope(fresh, scope))
+            fresh = fresh_location(node);
+          node->set_location(fresh);
+        }
+
+        holes.clear();
+      }
+
       Location fresh_location(Node child)
       {
         return gloc(rand, child);
@@ -424,13 +514,23 @@ namespace trieste
       Location gen_location(Node parent, Node child)
       {
         auto type = child->type();
-        Nodes symbols = get_symbols_from_type(type, child->scope());
-        // Adding +1 to allow for fresh location with a small probability
-        auto rand_symbol = static_cast<size_t>(next() % (symbols.size() + 1));
-        // Prefer location from a symbol table if gen_bound_vars is enabled.
-        if (rand_symbol < symbols.size() && should_gen_bound(parent, type))
+
+        // A position that may reuse a bound name, but is not itself a binding
+        // key, is assigned once the whole tree has been generated.
+        if (
+          gen_bound_vars && should_gen_bound(parent, type) &&
+          !last_child_is_symtab_key(parent, type))
         {
-          auto sym = symbols[rand_symbol];
+          add_hole(child);
+          return {};
+        }
+
+        Nodes symbols = get_symbols_from_type(type, child->scope());
+        // Prefer location from a symbol table if gen_bound_vars is enabled.
+        auto rand_symbol = pick_bound_index(symbols.size());
+        if (rand_symbol && should_gen_bound(parent, type))
+        {
+          auto sym = symbols[*rand_symbol];
           auto key_index = binding_keys.at(sym->type()).second;
           return (sym->at(key_index))->location();
         }
@@ -451,12 +551,11 @@ namespace trieste
       {
         Node node_clone = NodeDef::create(node->type());
         parent->push_back(node_clone);
-        auto node_index = parent->size() - 1;
+        auto is_key = last_child_is_symtab_key(parent, node->type());
         Location location;
 
         if (
-          is_symtab_key(node_index, node->type(), parent->type()) &&
-          parent->type() & flag::shadowing &&
+          is_key && parent->type() & flag::shadowing &&
           is_in_scope(node->location(), parent->scope()))
         {
           location = fresh_location(node_clone);
@@ -466,7 +565,7 @@ namespace trieste
           // Reuse location if not a shadowing symtab key in scope
           location = node->location();
         }
-        if (is_symtab_key(node_index, node->type(), parent->type()))
+        if (is_key)
         {
           // All nodes that serves as symtab keys should be bound so we can
           // look them up during generation
@@ -591,6 +690,7 @@ namespace trieste
         // the time we call g.location().
         auto child = NodeDef::create(type);
         node->push_back(child);
+        g.register_if_binder(child);
         child->set_location(g.gen_location(node, child));
       }
     };
@@ -1074,9 +1174,12 @@ namespace trieste
               using ShapeType = std::decay_t<decltype(shape)>;
               if constexpr (std::is_same_v<ShapeType, Fields>)
               {
-                if (shape.binding != Invalid)
+                if (shape.binding != Invalid && shape.binding != Include)
                 {
                   auto key_index = shape.index(shape.binding);
+                  if (key_index >= shape.fields.size())
+                    return;
+
                   auto& types = shape.fields.at(key_index).choice.types;
                   if (!types.empty())
                   {
@@ -1125,6 +1228,7 @@ namespace trieste
         auto top = NodeDef::create(Top);
         ast::detail::top_node() = top;
         gen_node(g, 0, top);
+        g.fill_holes();
         return top;
       }
 
@@ -1238,6 +1342,14 @@ namespace trieste
           !(depth == 0 && g.subtree_sampling())) // Avoid copying entire sample
         {
           g.gen_sample(node, continuations);
+
+          // Sampled binders can be used to fill holes.
+          node->traverse([&](Node& current) {
+            if (current != node)
+              g.register_if_binder(current);
+            return true;
+          });
+
           // Continue generating next layer
           for (auto child : continuations)
           {

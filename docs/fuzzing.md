@@ -61,7 +61,7 @@ flag `-f` to stop after the first error.
 | `--sequence` | Instead of generating a fresh tree per pass, run each pass on the survivors of the previous one. This exercises passes on trees actually shaped by earlier passes, rather than on every tree the WF spec alone admits. |
 | `--size_stats` | Collect and log tree size/height statistics (turns on `Info`-level logging if no log level is set). |
 | `-r, --max_retries` | How many times to retry generation, with a new seed, if it produces a tree identical (by hash) to one already generated for this pass (default `seed_count * 2`). Once exhausted, that iteration is skipped. |
-| `--gen_bound` | Whether generated trees should try to reuse an existing bound name instead of a fresh one, so lookups get exercised too (default on). |
+| `--gen_bound <bool>` | Whether generated trees should try to reuse an existing bound name instead of a fresh one, so lookups get exercised too (default on). A fresh name is still picked 10% of the time when a bound one exists. |
 | `--weights <tok> <n> [<tok> <n> ...]` | Bias generation towards or away from specific tokens; see [Token weights](#token-weights). |
 | `-l, --log_level` | `Trace`, `Debug`, `Info`, `Warning`, `Output`, `Error`, or `None`. `Trace` prints every generated tree and its output, not just failures. |
 | `--samples` | Files with sample programs to use in program generation. |

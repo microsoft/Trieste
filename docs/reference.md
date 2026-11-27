@@ -739,7 +739,7 @@ Configuration is done via the builder pattern:
 | `.max_depth(n)` | 10 | Maximum depth of generated ASTs. |
 | `.failfast(bool)` | `false` | Stop after the first WF failure. |
 | `.test_sequence(bool)` | `false` | Feed survivors from pass N as input to pass N+1 rather than regenerating. |
-| `.bound_vars(bool)` | `true` | Generate symbol-table references that are bound when possible. |
+| `.bound_vars(bool)` | `true` | Generate symbol-table references that are bound when possible (a fresh name is still picked 10% of the time when a bound one exists). |
 | `.max_retries(n)` | 100 | Retries to find a hash-unique tree before reusing. |
 | `.start_index(n)` | 1 | First pass to test (1-based). |
 | `.end_index(n)` | last | Last pass to test (1-based). |
