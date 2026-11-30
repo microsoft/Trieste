@@ -560,6 +560,12 @@ namespace trieste
 
     Nodes lookup(Node until = {})
     {
+      return lookup_as(location_, until);
+    }
+
+    Nodes lookup_as(const Location& loc, Node until = {})
+    {
+      // This is what lookup() would return if this node's location was `loc`.
       Nodes result;
       auto st = scope();
 
@@ -567,7 +573,7 @@ namespace trieste
       {
         // If the type of the symbol table is flag::defbeforeuse, then the
         // definition has to appear earlier in the same file.
-        st->get_symbols(location_, result, [&](auto& n) {
+        st->get_symbols(loc, result, [&](auto& n) {
           return (n->type() & flag::lookup) &&
             (!(st->type() & flag::defbeforeuse) || n->precedes(this));
         });
