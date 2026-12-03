@@ -132,7 +132,10 @@ namespace trieste
       includes.clear();
     }
 
-    void str(std::ostream& out, size_t level);
+    // `owner` is the node that holds this symbol table. Entries that are no
+    // longer under `owner` (e.g. removed by a rewrite earlier in the current
+    // pass, before the table is rebuilt) are marked as detached. 
+    void str(std::ostream& out, size_t level, NodeDef* owner = nullptr);
   };
 
   using Symtab = intrusive_ptr<SymtabDef>;
@@ -226,6 +229,16 @@ namespace trieste
     }
 
   public:
+    // Children can outlive a node when something else holds a reference
+    // to them (e.g. a symbol table). Remove parent pointer to avoid dangling
+    // references.
+    ~NodeDef()
+    {
+      for (auto& child : children)
+        if (child && child->parent_ == this)
+          child->parent_ = nullptr;
+    }
+
     static Node create(const Token& type)
     {
       return Node(new NodeDef(type, Location{nullptr, 0, 0}));
@@ -746,6 +759,10 @@ namespace trieste
 
       // Check that p is to the left of q.
       auto parent = p->parent_;
+      // p and q are not in the same tree, e.g. a definition held by a symbol
+      // table after a rewrite detached it.
+      if (parent == nullptr)
+        return false;
       return parent->find(p->intrusive_ptr_from_this()) <
         parent->find(q->intrusive_ptr_from_this());
     }
@@ -800,7 +817,7 @@ namespace trieste
         if (node->symtab_)
         {
           out << std::endl;
-          node->symtab_->str(out, level + 1);
+          node->symtab_->str(out, level + 1, node.get());
         }
 
         level++;
@@ -1022,8 +1039,22 @@ namespace trieste
     return NodeDef::create(*this);
   }
 
-  inline void SymtabDef::str(std::ostream& out, size_t level)
+  inline void SymtabDef::str(std::ostream& out, size_t level, NodeDef* owner)
   {
+    // Mark nodes that are no longer under the owner of this symbol table.
+    auto mark_detached = [&](const Node& node) {
+      if (!owner)
+        return;
+
+      for (auto p = node->parent_unsafe(); p; p = p->parent_unsafe())
+      {
+        if (p == owner)
+          return;
+      }
+
+      out << " (detached)";
+    };
+
     out << indent(level) << "{";
 
     for (auto& [loc, sym] : symbols)
@@ -1033,11 +1064,15 @@ namespace trieste
       if (sym.size() == 1)
       {
         out << " " << sym.back()->type().str();
+        mark_detached(sym.back());
       }
       else
       {
         for (auto& node : sym)
+        {
           out << std::endl << indent(level + 2) << node->type().str();
+          mark_detached(node);
+        }
       }
     }
 
@@ -1045,6 +1080,7 @@ namespace trieste
     {
       out << std::endl
           << indent(level + 1) << "include " << node->location().view();
+      mark_detached(node);
     }
 
     out << "}";
